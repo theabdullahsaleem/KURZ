@@ -2275,7 +2275,7 @@ static inline bool comes_after(Word a, Word b, List *keys, size_t common, int si
     return sign * compare_texts((Text)item_at(keys, a.place) + common + 8, (Text)item_at(keys, b.place) + common + 8) > 0;
 }
 
-static __attribute__((noinline)) void sort_texts(List *result, List *list, List *keys, int64_t length, int sign) {
+static inline __attribute__((always_inline)) void sort_texts_by(List *result, List *list, List *keys, int64_t length, int sign) {
     Text first = (Text)item_at(keys, 0);
     size_t common = strlen(first);
     bool sorted = true;
@@ -2316,6 +2316,12 @@ static __attribute__((noinline)) void sort_texts(List *result, List *list, List 
     }
     for (int64_t i = 0; i < length; i++) put_at(result, i, item_at(list, a[i].place));
     free(room);
+}
+
+/* Up and down are apart, so that neither asks which it is at each comparison. */
+static __attribute__((noinline)) void sort_texts(List *result, List *list, List *keys, int64_t length, int sign) {
+    if (sign > 0) sort_texts_by(result, list, keys, length, 1);
+    else sort_texts_by(result, list, keys, length, -1);
 }
 
 /* keys can be the list itself, which needs less memory. */
