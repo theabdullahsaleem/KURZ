@@ -29,8 +29,8 @@ Sum: 16.00
 
 - **Easy to read:** plain words, few symbols, and types that are worked out for you.
 - **Few tokens:** in the [newest test](https://github.com/kurz-lang/benchmarks/blob/main/README.md#ten-strange-tasks), nine new AI agents wrote ten programs that Kurz had not been prepared for. The Kurz ones were 12% shorter than the Python ones and 46% shorter than the Rust ones, though the Kurz agents wrote more in total to get there.
-- **Fast:** programs become machine code through LLVM. In that test, Kurz was 12 times as fast as Python and took 1.3 times as long as Rust.
-- **Small in memory:** the middle one of the ten needed 8 MB, against 16 to 20 MB in Python and 6 MB in Rust. Memory is freed for you.
+- **Fast:** programs become machine code through LLVM. In that test, Kurz 0.0.21 is 12 times as fast as Python and takes 1.2 times as long as Rust.
+- **Small in memory:** the middle one of the ten needs 7 MB, against 16 to 20 MB in Python and 6 MB in Rust. Memory is freed for you.
 - **Compared openly:** an [older test in eight languages](https://github.com/kurz-lang/benchmarks/blob/main/README.md#ten-programs-in-eight-languages) also has C, Go, Nim, JavaScript and Lua, and shows where Kurz was behind; without the guide, its programs were 8% longer than the Python ones.
 - **Finds mistakes early:** wrong types, missing inputs and unknown names are found before the program runs.
 - **Everything included:** menus, tables and charts in the terminal, JSON, database tables, dates and times, web servers with forms, cookies, uploads and files, safe passwords, timed jobs, requests and tests need no extra packages.
