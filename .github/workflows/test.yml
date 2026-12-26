@@ -42,7 +42,7 @@ jobs:
           tests/programs/linking > linking.txt
           diff --strip-trailing-cr linking.txt tests/programs/linking.out
           $kurz build tests/programs/store/store.kurz
-          for name in read_or json_time long_texts; do $kurz build tests/cases/$name.kurz; done
+          for name in read_or json_time long_texts screen_widgets screen_controls; do $kurz build tests/cases/$name.kurz; done
           [ ! -e tools/zig ] || { echo "::error::building a program downloaded Clang"; exit 1; }
       - name: Get Clang
         if: runner.os != 'Windows'

@@ -82,6 +82,12 @@ if PART == PARTS:
     write("cache/kept_code.kurz", "print([3, {random(4, 1000000)}, 1].sort()[0])\n")
     expect("a program while the support code is made", shown_by([COMPILER, "run", "cache/kept_code.kurz"], ""), "1\n")
     expect("the support code is kept as machine code", "{kept_code().length > 0}", "true")
+    # kurz build does the same with what the drawing library uses. If that fails, a build takes twice as long.
+    for name in list_files("cache").where(it.starts_with("far-")): delete_file("cache/{name}")
+    write("cache/kept_drawing.kurz", "test_screen(12, 1, \"x\")\nscreen().write(\"n {random(4, 1000000)}\".upper()[..<2])\nprint(screen_text().trim())\n")
+    shown_by([COMPILER, "build", "cache/kept_drawing.kurz"], "")
+    expect("a program that draws, built", shown_by([if COMPILER == "./kurz.exe": "cache/kept_drawing.exe" else: "cache/kept_drawing"], ""), "N\n")
+    expect("the drawing code is kept", "{list_files("cache").any(it.starts_with("far-"))}", "true")
 
 # 3. Building a program leaves a folder with the same name alone
 if PART == PARTS:

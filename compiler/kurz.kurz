@@ -10,6 +10,7 @@ use "llvm.c":
     file_stamp(path: text): text                  # when a file was changed and its size
     llvm_reachable(support: text, used: text): text    # only the support code that used can reach
     llvm_split(support: text, folder: text): text    # the small half of the support code; the rest is kept as machine code
+    llvm_apart(support: text, own: text, others: text, folder: text): text    # kurz build: both, with finished support code for the drawing library
     llvm_run(arguments: [text], count: int): int    # gives back the exit code
     load_library(path: text): bool                # for kurz run: the program can use what is in it
     llvm_save(path: text): int                # 1 if it worked
@@ -4259,7 +4260,7 @@ model Compiler:
         inputs: [text] = []
         for j, name in names: inputs.add("{llvm_type(types[j])} %\"p_{name}\"")
         if function.standard: inputs.add("i32 %kurz.line")
-        output.add("define internal {if is_empty: "void" else: llvm_type(result)} @\"{full_name}\"({inputs.join(", ")}) \{")
+        output.add("define internal {if is_empty: "void" else: llvm_type(result)} @\"{full_name}\"({inputs.join(", ")}) \{{if function.standard and file_of(function.line).name == "lib/screen.kurz": " ; library" else: ""}")
         for name, type in scope.types: output.add(declare(name, type))
         output.add_all(scope.slots)
         output.add_all(scope.lines)
@@ -6773,7 +6774,11 @@ support_code := c_code(runtime, support_part, "")
 if command != "build":
     small := llvm_split(support_code, "{home()}/cache")
     if small != "": support_code = small
-add_code("{llvm_reachable(support_code, "{own_code}\n{library_code.where(not is_large_file(it)).join("\n")}")}\n{own_code}")
+small_libraries := library_code.where(not is_large_file(it)).join("\n")
+all_code := ""
+if command == "build" and own_code.has(" ; library\n"): all_code = llvm_apart(support_code, own_code, small_libraries, "{home()}/cache")
+if all_code == "": all_code = "{llvm_reachable(support_code, "{own_code}\n{small_libraries}")}\n{own_code}"
+add_code(all_code)
 for j, other in library_code:
     if not is_large_file(other): add_code(other)
     elif command == "build":                      # Clang makes it, and leaves out what the program does not use
