@@ -1,5 +1,9 @@
 [137, 80, 78, 71, 0, 255, 10] 7
 [111, 107] 255
+[80, 78, 71] [255, 10] [] [] []
+read_bytes needs a start and a count that are not below 0, not -1
+read_bytes needs a start and a count that are not below 0, not -2
+cannot read cache/missing.bin
 a byte is a number from 0 to 255, not 256 at position 1
-error on line 11: cannot read cache/missing.bin
+error on line 18: cannot read cache/missing.bin
 exit 1

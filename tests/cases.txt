@@ -268,3 +268,5 @@ package_name
 number_forms
 capitals
 long_texts
+low_bits
+exact_time

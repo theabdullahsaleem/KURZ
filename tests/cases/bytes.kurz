@@ -4,6 +4,13 @@ write_bytes("cache/bytes_test.bin", data)
 back := read_bytes("cache/bytes_test.bin")
 print(back, back.length)
 print("ok".bytes(), read_bytes("cache/bytes_test.bin")[5])
+
+# Only a part of a file: from a place on, so many of them
+part(start, count) = read_bytes("cache/bytes_test.bin", start, count)
+print(part(1, 3), part(5, 100), part(7, 1), part(5000000000, 2), part(2, 0))
+print(try: "{part(-1, 2)}" catch problem: problem)
+print(try: "{part(0, -2)}" catch problem: problem)
+print(try: "{read_bytes("cache/missing.bin", 0, 1)}" catch problem: problem)
 delete_file("cache/bytes_test.bin")
 
 try: write_bytes("cache/bytes_test.bin", [1, 256])

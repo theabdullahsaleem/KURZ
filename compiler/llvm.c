@@ -232,7 +232,7 @@ typedef struct Part {
     size_t name_length, lines;
     char kind;
     bool needed, small, outside; /* outside: a variable of the C library */
-    bool is_state, is_far, is_seen; /* for llvm_apart */
+    bool is_state, is_far, is_apart, is_seen, is_called, is_declared; /* for llvm_apart */
     Text prefix; /* its new name starts with this, if it is not NULL */
 } Part;
 
@@ -322,14 +322,18 @@ static Part *find_part(Parts *parts, Text name, size_t length) {
     return NULL;
 }
 
-/* Marks each part that the code from start to end names, and the parts that those name, and so on. */
+static bool far_names; /* for llvm_apart: the functions that have a finished copy get the name of that */
+
+/* Marks each part that the code from start to end names. Those that are finished copies are only called. */
 static void mark_named(Text start, Text end, Parts *parts, size_t *waiting, size_t *waiting_count) {
     for (Text at = start; (at = memchr(at, '@', (size_t)(end - at))) != NULL;) {
         Text name;
         size_t length;
         at = name_after(at + 1, &name, &length);
         Part *part = length ? find_part(parts, name, length) : NULL;
-        if (part && !part->needed) {
+        if (part && (part->is_apart || (far_names && part->is_far))) {
+            part->is_called = true;
+        } else if (part && !part->needed) {
             part->needed = true;
             waiting[(*waiting_count)++] = (size_t)(part - parts->items);
         }
@@ -400,7 +404,11 @@ static bool is_shared(Part *part) {
     return part && !part->outside && (part->kind == 'g' || (part->kind == 'f' && !part->small));
 }
 
-static bool far_names; /* for llvm_apart: the functions that have a finished copy get the name of that */
+/* The attributes of a function, such as #35, in the line that starts it, or NULL */
+static Text group_of(Text line, Text end) {
+    for (Text at = end; at > line && *at != ')'; at--) if (*at == '#') return at;
+    return NULL;
+}
 
 /* Copies code, with the new names of shared functions and globals. Text in quotes stays as it is. */
 static void copy_code(Out *out, Parts *parts, Text start, Text end) {
@@ -415,7 +423,7 @@ static void copy_code(Out *out, Parts *parts, Text start, Text end) {
             size_t length;
             Text after = name_after(at + 1, &name, &length);
             Part *part = length ? find_part(parts, name, length) : NULL;
-            Text prefix = !part ? NULL : far_names && part->is_far ? "kurz.far." : part->prefix;
+            Text prefix = !part ? NULL : part->is_apart || (far_names && part->is_far) ? "kurz.far." : part->prefix;
             if (prefix) {
                 out_add(out, done, (size_t)(at - done));
                 out_text(out, "@\"");
@@ -457,7 +465,14 @@ static bool add_declaration(Out *out, Parts *parts, Part *part) {
             input = at + 1;
         }
     }
-    out_text(out, ")\n");
+    out_text(out, ")");
+    /* what LLVM knows about it, such as that it only reads */
+    Text line_end = strchr(part->start, '\n'), group = far_names && line_end ? group_of(part->start, line_end) : NULL;
+    if (group) {
+        out_text(out, " ");
+        out_add(out, group, strspn(group + 1, "0123456789") + 1);
+    }
+    out_text(out, "\n");
     return true;
 }
 
@@ -794,13 +809,14 @@ static Ref optimise(Ref code, Text relocations, Text code_model, Text triple_end
     return make_machine(code, relocations, code_model, triple_end, true);
 }
 
-/* --- kurz build of terminal programs ---
-   The library that draws has thousands of lines, and each calls support functions. LLVM would put those into it over and
-   over, which takes long and does not make a screen quicker. So its functions call finished copies instead, whose names
-   start with kurz.far. LLVM makes them the first time, as assembly, which is kept. The assembly that a program needs goes
-   into its module as it is. The program's own functions still use the support code that LLVM improves with them. */
+/* --- kurz build ---
+   Long support functions that LLVM would not put into others anyway are finished copies, whose names start with
+   kurz.far. LLVM makes them the first time, as assembly, which is kept. The assembly that a program needs goes into its
+   module as it is.
+   Terminal programs use more of them. The library that draws has thousands of lines, and each calls support functions. LLVM would put those into it over and
+   over, which takes long and does not make a screen quicker. So its functions call finished copies instead. The program's own functions still use the support code that LLVM improves with them. */
 
-#define APART_VERSION 4 /* change it when the way of making them changes */
+#define APART_VERSION 5 /* change it when the way of making them changes */
 #define FAR "kurz.far."
 #define FAR_MARK " ; library"
 
@@ -819,6 +835,11 @@ static bool is_variable(Part *part) {
     Text global = strstr(part->start, " global "), constant = strstr(part->start, " constant ");
     if (!line_end) line_end = part->end;
     return global && global < line_end && !(constant && constant < global);
+}
+
+/* What finished copies share with the program: variables, and the texts of one letter, which are known by where they are */
+static bool is_common(Part *part) {
+    return is_variable(part) || (part->kind == 'g' && is_named(part, "rt_single"));
 }
 
 /* The parts that a part names: goes on after *at, and gives back NULL after the last one. */
@@ -1032,6 +1053,11 @@ static void cut_assembly(Out *out, Text text) {
     free(labels.items);
 }
 
+static bool is_of_library(Part *part) {
+    Text line_end = strchr(part->start, '\n');
+    return part->kind == 'f' && line_end && line_has(part->start, line_end, FAR_MARK);
+}
+
 /* Copies a function of the library. Long functions that have no finished copy are called and not put into it. */
 static void copy_library(Out *out, Parts *parts, Part *function) {
     for (Text line = function->start; line < function->end;) {
@@ -1056,11 +1082,11 @@ static bool make_far_code(Parts *parts, Text path, Text folder, Out *result) {
     for (size_t p = 0; p < parts->count; p++) {
         Part *part = &parts->items[p];
         used[p] = part->is_far || part->kind == ' ';
-        if (part->is_far) waiting[waiting_count++] = p;
+        if (used[p]) waiting[waiting_count++] = p; /* lines that always stay can name others too */
     }
     while (waiting_count) {
         Part *part = &parts->items[waiting[--waiting_count]];
-        if (part->is_state || is_variable(part)) continue; /* only named */
+        if (part->is_state || is_common(part)) continue; /* only named */
         for (Text at = part->start; at;) {
             Part *other = next_named(parts, &at, part->end);
             if (!other) break;
@@ -1073,7 +1099,7 @@ static bool make_far_code(Parts *parts, Text path, Text folder, Out *result) {
     for (size_t p = 0; p < parts->count; p++) {
         Part *part = &parts->items[p];
         if (!used[p]) continue;
-        if (part->kind == 'g' && !part->outside && is_variable(part)) add_global_declaration(&code, parts, part);
+        if (part->kind == 'g' && !part->outside && is_common(part)) add_global_declaration(&code, parts, part);
         else if (part->kind == 'f' && part->is_state) add_declaration(&code, parts, part);
         else if (part->is_far) add_shared(&code, parts, part);
         else copy_code(&code, parts, part->start, part->end);
@@ -1097,112 +1123,143 @@ static bool make_far_code(Parts *parts, Text path, Text folder, Out *result) {
     save_file(path, result->text, result->length);
     char ours[64];
     write_text(ours, sizeof ours, "far-%d-", APART_VERSION);
-    clean_cache(folder, "far", ours, 2);
+    clean_cache(folder, "far", ours, 4);
     return true;
 }
 
-/* Gives back the program's own code and the support code that it needs, where the drawing library uses the finished
-   copies, or "" if that cannot be done. others: the code of C files, which can use the support code as well. */
+/* The functions that LLVM never puts into others, because they are marked noinline, with more than a few lines. Calling
+   finished copies of them is as fast, and LLVM need not improve and translate them for each program. */
+static void find_apart(Parts *parts) {
+    enum { GROUPS = 4096 };
+    bool *never_merged = calloc(GROUPS, sizeof *never_merged);
+    for (size_t p = 0; p < parts->count; p++) {
+        Part *part = &parts->items[p];
+        if (!starts_with(part->start, "attributes #")) continue;
+        unsigned long group = strtoul(part->start + 12, NULL, 10);
+        if (group < GROUPS) never_merged[group] = line_has(part->start, part->end, " noinline ");
+    }
+    for (size_t p = 0; p < parts->count; p++) {
+        Part *part = &parts->items[p];
+        if (part->kind != 'f' || part->is_state || part->lines <= SMALL_FUNCTION) continue;
+        Text line_end = strchr(part->start, '\n'), group = line_end ? group_of(part->start, line_end) : NULL;
+        unsigned long number = group ? strtoul(group + 1, NULL, 10) : GROUPS;
+        part->is_apart = number < GROUPS && never_merged[number];
+    }
+    free(never_merged);
+}
+
+/* Gives back the program's own code and the support code that it needs, where long functions are finished copies, or ""
+   if that cannot be done or there are none. others: the code of C files, which can use the support code as well. */
 Text llvm_apart(Text support, Text own, Text others, Text folder) {
     Parts parts = parts_of(support), own_parts = parts_of(own);
     size_t *waiting = malloc((parts.count + 1) * sizeof *waiting), waiting_count = 0;
+    bool screens = strstr(own, FAR_MARK "\n") || strstr(own, FAR_MARK "\r");
     find_state(&parts, waiting);
+    find_apart(&parts);
     for (size_t p = 0; p < parts.count; p++) {
         Part *part = &parts.items[p];
-        if (part->kind == 'f' && !part->is_state) part->is_far = is_for_screens(part) && lines_reached(&parts, part, 3) > SMALL_FUNCTION;
+        if (part->kind == 'f' && !part->is_state) part->is_far = part->is_apart || (screens && is_for_screens(part) && lines_reached(&parts, part, 3) > SMALL_FUNCTION);
         if (part->kind != ' ' && !part->outside && !starts_with(part->name, "rt_") && (part->is_state || is_variable(part))) part->prefix = "kurz.rt.";
+        if (part->needed) waiting[waiting_count++] = p;
     }
-    char path[4200];
-    write_text(path, sizeof path, "%s/far-%d-%016llx.s", folder, APART_VERSION, (unsigned long long)name_hash(support, strlen(support)));
-    Out made = {0}, result = {0}, program = {0}, names = {0};
-    size_t size;
-    char *kept = read_file(path, &size);
-    if (kept) out_add(&made, kept, size);
-    free(kept);
-    bool worked = made.length || make_far_code(&parts, path, folder, &made);
+    /* C files know only the usual names */
+    for (Text at = others, end = others + strlen(others); at;) {
+        Part *part = next_named(&parts, &at, end);
+        if (!part) break;
+        part->is_apart = false;
+    }
+    mark_named(others, others + strlen(others), &parts, waiting, &waiting_count);
+    for (size_t p = 0; p < own_parts.count; p++) {
+        Part *part = &own_parts.items[p];
+        far_names = is_of_library(part);
+        mark_named(part->start, part->end, &parts, waiting, &waiting_count);
+    }
+    far_names = false;
 
-    /* the program's own code */
+    /* the support code that it needs, and the blocks of assembly, until neither needs more of the other */
+    Out made = {0}, result = {0}, program = {0}, names = {0};
+    struct { Text start, end; bool needed; } *blocks = NULL;
+    size_t block_count = 0, *next = NULL, next_count = 0;
+    Labels labels = {0};
+    bool worked = true;
+    while (worked) {
+        while (waiting_count) {
+            Part *part = &parts.items[waiting[--waiting_count]];
+            mark_named(part->start, part->end, &parts, waiting, &waiting_count);
+        }
+        bool more = false;
+        for (size_t p = 0; p < parts.count; p++) more = more || (parts.items[p].is_called && !parts.items[p].is_declared);
+        if (!more) break;
+        if (!blocks) {
+            char path[4200];
+            write_text(path, sizeof path, "%s/far-%d-%s%016llx.s", folder, APART_VERSION, screens ? "screen-" : "", (unsigned long long)name_hash(support, strlen(support)));
+            size_t size;
+            char *kept = read_file(path, &size);
+            if (kept) out_add(&made, kept, size);
+            free(kept);
+            worked = made.length || make_far_code(&parts, path, folder, &made);
+            for (size_t i = 0; i < made.length; i++) block_count += made.text[i] == 1;
+            blocks = calloc(block_count + 1, sizeof *blocks);
+            next = malloc((block_count + 1) * sizeof *next);
+            Text at = made.text;
+            for (size_t b = 0; worked && b < block_count; b++) {
+                blocks[b].start = at;
+                blocks[b].end = at = memchr(at, 1, (size_t)(made.text + made.length - at));
+                at++;
+                for (Text line = blocks[b].start; line < blocks[b].end;) {
+                    size_t length = label_length(line);
+                    if (length) add_label(&labels, line, length, b);
+                    Text end = memchr(line, '\n', (size_t)(blocks[b].end - line));
+                    line = end ? end + 1 : blocks[b].end;
+                }
+            }
+        }
+        for (size_t p = 0; worked && p < parts.count; p++) {
+            Part *part = &parts.items[p];
+            if (!part->is_called || part->is_declared) continue;
+            part->is_declared = true;
+            char name[300];
+            int length = write_text(name, sizeof name, "%s" FAR "%.*s", UNDERSCORE ? "_" : "", (int)part->name_length, part->name);
+            size_t i = label_place(&labels, name, (size_t)length);
+            if (!labels.items[i].name) {
+                worked = false;
+                break;
+            }
+            size_t b = labels.items[i].block;
+            if (!blocks[b].needed) blocks[b].needed = true, next[next_count++] = b;
+        }
+        while (worked && next_count) {
+            size_t b = next[--next_count];
+            Text word, from = blocks[b].start;
+            for (size_t length; next_word(&from, blocks[b].end, &word, &length);) {
+                size_t i = label_place(&labels, word, length);
+                if (labels.items[i].name) {
+                    size_t other = labels.items[i].block;
+                    if (!blocks[other].needed) blocks[other].needed = true, next[next_count++] = other;
+                    continue;
+                }
+                word += UNDERSCORE, length -= UNDERSCORE;
+                bool is_ours = length > 8 && strncmp(word, "kurz.rt.", 8) == 0;
+                Part *part = is_ours ? find_part(&parts, word + 8, length - 8) : length > 3 && strncmp(word, "rt_", 3) == 0 ? find_part(&parts, word, length) : NULL;
+                if (!part) continue;
+                part->is_seen = true;
+                if (!part->needed) part->needed = true, waiting[waiting_count++] = (size_t)(part - parts.items);
+            }
+        }
+    }
+    worked = worked && blocks;
+
+    /* what the assembly uses as well gets a name that it can see */
+    for (size_t p = 0; p < parts.count; p++) if (!parts.items[p].is_seen) parts.items[p].prefix = NULL;
+    far_names = true;
+    for (size_t p = 0; worked && p < parts.count; p++) if (parts.items[p].is_called) worked = add_declaration(&names, &parts, &parts.items[p]);
     for (size_t p = 0; worked && p < own_parts.count; p++) {
         Part *part = &own_parts.items[p];
-        Text line_end = strchr(part->start, '\n');
-        far_names = part->kind == 'f' && line_end && line_has(part->start, line_end, FAR_MARK);
+        far_names = is_of_library(part);
         if (far_names) copy_library(&program, &parts, part);
         else copy_code(&program, &parts, part->start, part->end);
     }
     far_names = false;
-
-    /* the blocks of assembly that it needs, and the ones that those need */
-    size_t block_count = 0;
-    for (size_t i = 0; i < made.length; i++) block_count += made.text[i] == 1;
-    struct { Text start, end; bool needed; } *blocks = calloc(block_count + 1, sizeof *blocks);
-    size_t *next = malloc((block_count + 1) * sizeof *next), next_count = 0;
-    Labels labels = {0};
-    Text at = made.text;
-    for (size_t b = 0; worked && b < block_count; b++) {
-        blocks[b].start = at;
-        blocks[b].end = at = memchr(at, 1, (size_t)(made.text + made.length - at));
-        at++;
-        for (Text line = blocks[b].start; line < blocks[b].end;) {
-            size_t length = label_length(line);
-            if (length) add_label(&labels, line, length, b);
-            Text end = memchr(line, '\n', (size_t)(blocks[b].end - line));
-            line = end ? end + 1 : blocks[b].end;
-        }
-    }
-    for (size_t p = 0; worked && p < parts.count; p++) {
-        Part *part = &parts.items[p];
-        if (!part->is_far) continue;
-        char name[300];
-        int length = write_text(name, sizeof name, "\"" FAR "%.*s\"", (int)part->name_length, part->name);
-        if (length <= 0 || !strstr(program.text, name)) continue;
-#ifdef __APPLE__
-        name[0] = '_';
-        size_t i = label_place(&labels, name, (size_t)length - 1);
-#else
-        size_t i = label_place(&labels, name + 1, (size_t)length - 2);
-#endif
-        if (!labels.items || !labels.items[i].name) {
-            worked = false;
-            break;
-        }
-        size_t b = labels.items[i].block;
-        if (!blocks[b].needed) blocks[b].needed = true, next[next_count++] = b;
-        far_names = true;
-        worked = add_declaration(&names, &parts, part);
-        far_names = false;
-    }
-    while (worked && next_count) {
-        size_t b = next[--next_count];
-        Text word, from = blocks[b].start;
-        for (size_t length; next_word(&from, blocks[b].end, &word, &length);) {
-            size_t i = label_place(&labels, word, length);
-            if (labels.items[i].name) {
-                size_t other = labels.items[i].block;
-                if (!blocks[other].needed) blocks[other].needed = true, next[next_count++] = other;
-                continue;
-            }
-            word += UNDERSCORE, length -= UNDERSCORE;
-            bool is_ours = length > 8 && strncmp(word, "kurz.rt.", 8) == 0;
-            Part *part = is_ours ? find_part(&parts, word + 8, length - 8) : length > 3 && strncmp(word, "rt_", 3) == 0 ? find_part(&parts, word, length) : NULL;
-            if (part) part->is_seen = true;
-        }
-    }
-
-    /* the support code: what the assembly uses as well gets a name that it can see */
-    for (size_t p = 0; p < parts.count; p++) {
-        Part *part = &parts.items[p];
-        if (!part->is_seen) part->prefix = NULL;
-        if (part->is_seen && !part->needed) part->needed = true;
-        if (part->needed) waiting[waiting_count++] = p;
-    }
-    if (worked) {
-        mark_named(program.text, program.text + program.length, &parts, waiting, &waiting_count);
-        mark_named(others, others + strlen(others), &parts, waiting, &waiting_count);
-    }
-    while (waiting_count) {
-        Part *part = &parts.items[waiting[--waiting_count]];
-        mark_named(part->start, part->end, &parts, waiting, &waiting_count);
-    }
     for (size_t p = 0; worked && p < parts.count; p++) {
         Part *part = &parts.items[p];
         if (!part->needed) continue;

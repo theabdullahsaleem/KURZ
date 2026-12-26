@@ -212,6 +212,12 @@ int64_t rt_shift_left(int64_t a, int64_t b, int line) {
     return result;
 }
 
+/* a << b where only the lowest bits are used, as in a << b & 255 */
+int64_t rt_shift_low_bits(int64_t a, int64_t b, int line) {
+    if (b < 0) rt_fail("cannot shift by a number below 0", line);
+    return b > 63 ? 0 : (int64_t)((uint64_t)a << b);
+}
+
 int64_t rt_shift_right(int64_t a, int64_t b, int line) {
     if (b < 0) rt_fail("cannot shift by a number below 0", line);
     return a >> (b > 63 ? 63 : b);
@@ -949,7 +955,7 @@ static size_t write_digits(char *buffer, uint64_t number, int64_t least) {
 }
 
 /* x with this many decimals, without an end mark. Gives back its length, or 0 if it has to be done another way. */
-static size_t write_fixed(char *buffer, double x, int64_t places) {
+__attribute__((noinline)) static size_t write_fixed(char *buffer, double x, int64_t places) {
     uint64_t units;
     if (!count_units(x, places, &units)) return 0;
     char *end = buffer;
@@ -1015,7 +1021,7 @@ static bool write_shortest(char *buffer, double x) {
 
 /* The shortest form that reads back as the same number. A number with a few decimals, such as 12.5 or 0.075, is that
    many whole tenths, hundredths ... exactly when dividing them gives the number back. */
-static void write_dec(char *buffer, size_t size, double x) {
+__attribute__((noinline)) static void write_dec(char *buffer, size_t size, double x) {
     double positive = x < 0 ? -x : x, scale = 1;
     for (int decimals = 0; positive >= 0.001 && positive < 1e9 && decimals <= 6; decimals++, scale *= 10) {
         int64_t parts = (int64_t)(positive * scale + 0.5);
@@ -4158,6 +4164,35 @@ List *rt_read_bytes(Text path, int line) {
     return bytes;
 }
 
+/* read_bytes(path, start, count): count bytes from start on, or fewer at the end of the file. The rest is not read. */
+List *rt_read_some_bytes(Text path, int64_t start, int64_t count, int line) {
+    if (start < 0 || count < 0) rt_fail(rt_join("read_bytes needs a start and a count that are not below 0, not ", rt_int_text(start < 0 ? start : count)), line);
+    FILE *file = open_file(path, "rb");
+    if (!file) rt_fail(rt_join("cannot read ", path), line);
+#ifdef _WIN32
+    bool failed = _fseeki64(file, 0, SEEK_END) != 0;
+    int64_t size = failed ? 0 : _ftelli64(file);
+#else
+    bool failed = fseeko(file, 0, SEEK_END) != 0;
+    int64_t size = failed ? 0 : (int64_t)ftello(file);
+#endif
+    if (failed || size < 0) {
+        fclose(file);
+        rt_fail(rt_join("only a part of a file can be read, which this is not: ", path), line);
+    }
+    int64_t left = start < size ? size - start : 0;
+    if (count > left) count = left;
+    List *bytes = rt_list(count, BYTES);
+#ifdef _WIN32
+    _fseeki64(file, start, SEEK_SET);
+#else
+    fseeko(file, (off_t)start, SEEK_SET);
+#endif
+    if (count) bytes->length = (Count)fread(bytes->items, 1, (size_t)count, file);
+    fclose(file);
+    return bytes;
+}
+
 void rt_write_bytes(Text path, List *bytes, int line) {
     unsigned char *data = malloc(bytes->length ? (size_t)bytes->length : 1);
     if (!data) out_of_memory();
@@ -4690,6 +4725,20 @@ Text rt_environment(Text name) {
 #else
     Text value = getenv(name);
     return value ? rt_copy(value) : "";
+#endif
+}
+
+/* A clock that only goes forward, for measuring how long something takes */
+double rt_seconds(void) {
+#ifdef _WIN32
+    LARGE_INTEGER often, count;
+    QueryPerformanceFrequency(&often);
+    QueryPerformanceCounter(&count);
+    return (double)count.QuadPart / (double)often.QuadPart;
+#else
+    struct timespec time;
+    clock_gettime(CLOCK_MONOTONIC, &time);
+    return (double)time.tv_sec + (double)time.tv_nsec / 1e9;
 #endif
 }
 

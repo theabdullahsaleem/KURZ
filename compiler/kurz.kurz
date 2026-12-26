@@ -10,7 +10,7 @@ use "llvm.c":
     file_stamp(path: text): text                  # when a file was changed and its size
     llvm_reachable(support: text, used: text): text    # only the support code that used can reach
     llvm_split(support: text, folder: text): text    # the small half of the support code; the rest is kept as machine code
-    llvm_apart(support: text, own: text, others: text, folder: text): text    # kurz build: both, with finished support code for the drawing library
+    llvm_apart(support: text, own: text, others: text, folder: text): text    # kurz build: both, with finished copies of long support functions
     llvm_run(arguments: [text], count: int): int    # gives back the exit code
     load_library(path: text): bool                # for kurz run: the program can use what is in it
     llvm_save(path: text): int                # 1 if it worked
@@ -147,6 +147,7 @@ SYSTEM := {
     "kurz_char" = Standard(["int"], "text", "rt_char", true),
     "kurz_environment" = Standard(["text"], "text", "rt_environment"),
     "kurz_wait" = Standard(["float"], "Nothing", "rt_wait", true),
+    "kurz_seconds" = Standard([], "float", "rt_seconds"),
     "kurz_screen_start" = Standard([], "Nothing", "rt_screen_start", true),
     "kurz_screen_test" = Standard(["int", "int", "text"], "Nothing", "rt_screen_test"),
     "kurz_screen_close" = Standard([], "Nothing", "rt_screen_close"),
@@ -2121,7 +2122,7 @@ model Place:
     position: Value = Value("int", "0")
 
 # Support code that changes no list and keeps nothing
-PLAIN_CALLS := ["rt_add", "rt_sub", "rt_mul", "rt_floordiv", "rt_mod", "rt_div", "rt_too_large", "rt_length", "rt_shift_left", "rt_shift_right"]
+PLAIN_CALLS := ["rt_add", "rt_sub", "rt_mul", "rt_floordiv", "rt_mod", "rt_div", "rt_too_large", "rt_length", "rt_shift_left", "rt_shift_right", "rt_shift_low_bits"]
 
 # What a loop does with one list, which is the same one the whole time
 model QuickList:
@@ -4407,6 +4408,7 @@ model Compiler:
             change_value(node)
             before
         else if kind == "map": map_value(node, wanted)
+        else if kind == "binary" and uses_low_bits(node): low_bits_value(node)
         else if kind == "binary":
             binary(node.name, expression(node.parts[0], UNKNOWN), node.parts[1], node.line, node.parts[0].kind == "list" and node.parts[0].parts.all(it.kind == "name" and is_bare(it.name)))
         else if kind == "compare": compare_value(node)
@@ -5210,6 +5212,62 @@ model Compiler:
     # A case without fields. Nothing in it can change, so a list can hold the same one many times.
     is_bare(name) = name in CASES and not CASES[name].fields
 
+    # A number that is not below 0, written in the program: how a & 0xFFFFFFFF or a % 256 leaves only the lowest bits
+    is_mask(node: Node) =
+        value := fixed_number(node)
+        node.kind == "number" or value.type == "int" and value.code.is_digit()
+
+    uses_low_bits(node: Node) =
+        if node.name == "&": is_mask(node.parts[0]) or is_mask(node.parts[1])
+        else: node.name == "%" and is_mask(node.parts[1]) and power_of_two(fixed_number(node.parts[1]).code) >= 0
+
+    # a * b & 0xFFFFFFFF: however large a * b is, its lowest bits are right without a check
+    low_bits_value(node: Node) =
+        masked := node.name == "%" or is_mask(node.parts[1])
+        first := if masked: low_bits(node.parts[0]) else: expression(node.parts[0], UNKNOWN)
+        other := if masked: expression(node.parts[1], UNKNOWN) else: low_bits(node.parts[1])
+        binary_values(node.name, first, other, node.line)
+
+    # A value of which only the lowest bits are used. The lowest bits of a sum, a product and so on come from the lowest
+    # bits of its parts only.
+    low_bits(node: Node) =
+        operator := node.name
+        if node.kind != "binary" or not (operator in ["+", "-", "*", "<<", "&", "|", "^"]) or uses_low_bits(node): return expression(node, UNKNOWN)
+        first := low_bits(node.parts[0])
+        is_whole := first.type == "int" and operator != "<<"      # how far to shift matters as a whole
+        other := if is_whole: low_bits(node.parts[1]) else: expression(node.parts[1], UNKNOWN)
+        if first.type != "int" or other.type != "int" or operator in ["&", "|", "^"]: return binary_values(operator, first, other, node.line)
+        if operator == "<<":
+            if is_written(other.code) and int(other.code) in 0..63: return produce("int", "shl i64 {first.code}, {other.code}")
+            return call_at("int", "rt_shift_low_bits", [first, other], node.line)
+        fitting := whole_values(operator, first, other)
+        if fitting.type != UNKNOWN: return fitting
+        produce("int", "{{"+" = "add", "-" = "sub", "*" = "mul"}[operator]} i64 {first.code}, {other.code}")
+
+    # What &, |, ^, << or >> gives where enough is known about the numbers, or else unknown()
+    bit_values(operator, a: Value, b: Value) =
+        a_least := least_of(a)
+        a_most := most_of(a)
+        b_least := least_of(b)
+        b_most := most_of(b)
+        if operator in ["<<", ">>"]:
+            if not is_written(b.code) or not (int(b.code) in 0..62): return unknown()
+            power := int(b.code)
+            if operator == ">>":
+                value := produce("int", "ashr i64 {a.code}, {power}")
+                return if is_known(a_least, a_most): with_range(value, a_least >> power, a_most >> power) else: value
+            if a_least < 0 or a_most > WIDE >> power: return unknown()
+            return with_range(produce("int", "shl i64 {a.code}, {power}"), a_least << power, a_most << power)
+        value := produce("int", "{{"|" = "or", "^" = "xor", "&" = "and"}[operator]} i64 {a.code}, {b.code}")
+        if operator == "&":
+            if a_least < 0 and b_least < 0: return value
+            most := if a_least < 0: b_most else: if b_least < 0: a_most else: min(a_most, b_most)
+            return with_range(value, 0, most)
+        if a_least < 0 or b_least < 0 or max(a_most, b_most) > WIDE: return value
+        most := 1
+        while most < max(a_most, b_most): most = most * 2 + 1
+        with_range(value, 0, most)
+
     # only_bare: the first value is a list with nothing but such cases, as in [Empty] * 9
     binary(operator, first: Value, second: Node, at, only_bare = false) = binary_values(operator, first, expression(second, UNKNOWN), at, only_bare)
 
@@ -5248,9 +5306,10 @@ model Compiler:
         right := convert(other, type)
         if operator in ["|", "^", "&", "<<", ">>"]:
             if type != "int": mistake(at, "\"{operator}\" needs whole numbers")
+            known := bit_values(operator, left, right)
+            if known.type != UNKNOWN: return known
             if operator == "<<": return call_at(type, "rt_shift_left", [left, right], at)
-            if operator == ">>": return call_at(type, "rt_shift_right", [left, right], at)
-            return produce(type, "{{"|" = "or", "^" = "xor", "&" = "and"}[operator]} i64 {left.code}, {right.code}")
+            return call_at(type, "rt_shift_right", [left, right], at)
         if type == "int":
             fitting := whole_values(operator, left, right)
             if fitting.type != UNKNOWN: return fitting
@@ -5428,6 +5487,8 @@ model Compiler:
         if name in CASES: return new_item(CASES[name], node.parts, at)
         if name in outside: return call_outside(name, node.parts, at)
         if name == "read" and node.parts.length == 2: return standard(name, Standard(["text", "text"], "text", "rt_read_or", true), [], node.parts, at)
+        if name == "read_bytes" and node.parts.length == 3:
+            return standard(name, Standard(["text", "int", "int"], "[int]", "rt_read_some_bytes", true), [], node.parts, at)
         if name in FUNCTIONS: return standard(name, FUNCTIONS[name], [], node.parts, at)
         if name == "min" or name == "max": return limit_value(node)
         if name in ["from_json", "to_json", "table"]: return extra(name, node)
@@ -6776,7 +6837,7 @@ if command != "build":
     if small != "": support_code = small
 small_libraries := library_code.where(not is_large_file(it)).join("\n")
 all_code := ""
-if command == "build" and own_code.has(" ; library\n"): all_code = llvm_apart(support_code, own_code, small_libraries, "{home()}/cache")
+if command == "build": all_code = llvm_apart(support_code, own_code, small_libraries, "{home()}/cache")
 if all_code == "": all_code = "{llvm_reachable(support_code, "{own_code}\n{small_libraries}")}\n{own_code}"
 add_code(all_code)
 for j, other in library_code:

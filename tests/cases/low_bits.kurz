@@ -1,0 +1,39 @@
+# Arithmetic of 32 bits: only the lowest bits count, so nothing is too large
+MASK :: 0xFFFFFFFF
+add32(a, b) = a + b & MASK
+mul32(a, b) = a * b & MASK
+left32(a, b) = a << b & MASK
+signed(a) = (a ^ 0x80000000) - 0x80000000
+
+print(add32(MASK, 1), add32(MASK, MASK), mul32(MASK, MASK), mul32(0xDEADBEEF, 0xCAFEBABE))
+print(0 - 1 & MASK, 5 - 9 & MASK, signed(0 - 1 & MASK), signed(0x7FFFFFFF), signed(0x80000000))
+print(left32(MASK, 4), left32(1, 31), left32(1, 32), left32(1, 63), left32(3, 64), left32(3, 1000))
+print(MASK >> 3, 0x80000000 >> 31, -16 >> 2, -1 >> 62, 1 << 62)
+
+# a hash, and a random generator with %
+hash := 2166136261
+for c in "kurz": hash = (hash ^ c.code()) * 16777619 & MASK
+print(hash)
+seed := 9223372036854775807
+for i in 1..5: seed = (seed * 6364136223846793005 + 1442695040888963407) % 72057594037927936
+print(seed)
+print((seed * -7 - 3) % 256, -9223372036854775807 * 3 % 16, 9223372036854775807 * 9223372036854775807 & 0x7FFFFFFFFFFFFFFF)
+
+# the inside of a call, a division and a decimal are not only low bits
+big := 9223372036854775807
+double(x: int) = x // 2 * 2
+print(double(big) + 1 & 255, big // 3 * 5 & 255, (big & 1023) * 3 | 1, big ^ big - 1 & 7)
+xs := [big, 1, 2]
+print(xs[1 + 1] * big & 15, xs.sum(it & 255) * 4 & 0xFF)
+print([1..70].map(1 << it % 62 & 0xFFFF).sum(), 7 | 8 ^ 3, 0xF0 & 0x3C | 1)
+
+# what is still too large, or cannot be done
+tell(place) =
+    match place:
+        0: big + 1 & -8
+        1: (big + 1) // 2 & 255
+        2: 1 << place - 5 & 255
+        else: double(big + 1) & 255
+
+for place in 0..3:
+    print(try: "{tell(place)}" catch problem: problem)

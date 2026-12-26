@@ -346,7 +346,7 @@ true 4 tea 12 milk</pre>
 <tr><td><code>x in 1..10</code></td><td>True when x is from 1 to 10. <code>1..&lt;10</code> leaves out 10</td></tr>
 <tr><td><code>x in items</code></td><td>True when a list has the item, a map has the key or a text has the part. <code>x not in items</code> is the opposite</td></tr>
 <tr><td><code>and</code> <code>or</code> <code>not</code></td><td>Combine true and false</td></tr>
-<tr><td><code>&amp;</code> <code>|</code> <code>^</code> <code>&lt;&lt;</code> <code>&gt;&gt;</code></td><td>Work on the bits of whole numbers: and, or, either but not both, move left, move right</td></tr>
+<tr><td><code>&amp;</code> <code>|</code> <code>^</code> <code>&lt;&lt;</code> <code>&gt;&gt;</code></td><td>Work on the bits of whole numbers: and, or, either but not both, move left, move right. <code>a * b &amp; 0xFFFFFFFF</code> keeps the lowest 32 bits, as a processor of 32 bits does; there <code>a * b</code> is never too large. The same goes for <code>+</code>, <code>-</code>, <code>&lt;&lt;</code> and for <code>% 256</code> and other powers of two</td></tr>
 </table></div>
 <pre class="run">print(10 / 4, 7 // 2, -7 // 2, 7 % 3)
 print(5 in 1..5, 5 in 1..&lt;5)
@@ -865,6 +865,7 @@ true false</pre>
 <tr><td><code>read_csv(path)</code></td><td>The rows of a CSV file as a list of maps, with the column names from its first line as keys. Every value is text, so write <code>float(row.price)</code> to calculate with it</td></tr>
 <tr><td><code>write(path, text)</code></td><td>Creates or replaces a file</td></tr>
 <tr><td><code>append(path, text)</code></td><td>Adds to the end of a file, and creates it if needed</td></tr>
+<tr><td><code>read_bytes(path, start, count)</code></td><td>Only a part of a file, such as <code>read_bytes("game.iso", sector * 2352, 2352)</code>. The rest is not read, so the file can be larger than the memory. Near the end of the file it gives fewer bytes, and after it none</td></tr>
 <tr><td><code>read_bytes(path)</code> <code>write_bytes(path, bytes)</code></td><td>For files that are not text, such as pictures and sounds: a list of numbers from 0 to 255. <a href="https://github.com/kurz-lang/examples/blob/main/picture.kurz">picture.kurz</a> makes a picture</td></tr>
 <tr><td><code>file_exists(path)</code></td><td>Whether the file is there</td></tr>
 <tr><td><code>delete_file(path)</code> <code>move_file(from, to)</code> <code>make_folder(path)</code></td><td>Gives back whether it worked</td></tr>
@@ -962,6 +963,11 @@ print(Time(2024, 1, 31).add_months(1).date())</pre>
 <tr><td><code>before(other)</code> <code>after(other)</code></td><td>Whether it comes before or after the other time. <code>&lt;</code>, <code>&gt;</code> and <code>==</code> work too, and lists sort by times: <code>people.sort(.born)</code></td></tr>
 <tr><td><code>stamp()</code></td><td>Seconds since 1970, to sort or compare times: <code>meetings.sort(.stamp())</code></td></tr>
 </table></div>
+<p><code>seconds()</code> is an exact clock for measuring how long something takes, in parts of a second. Only the difference between two of them means something:</p>
+<pre>start := seconds()
+work()
+print("{(seconds() - start) * 1000:.1f} ms")</pre>
+<p><code>wait(0.5)</code> waits half a second. A game needs neither: a <a href="#window">window</a> shows 60 pictures a second by itself.</p>
 <h3>Time zones</h3>
 <p><code>now("Asia/Tokyo")</code> gives the time in another time zone, and <code>convert</code> tells what clocks in one zone show when they show this time in another. It knows summer time. Zones have names such as <code>Europe/Oslo</code>, <code>America/New_York</code> and <code>UTC</code>.</p>
 <pre class="run">meeting := parse_time("2026-07-01 09:00")

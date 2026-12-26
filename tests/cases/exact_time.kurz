@@ -1,0 +1,16 @@
+# seconds() is an exact clock that only goes forward
+start := seconds()
+wait(0.05)
+took := seconds() - start
+print(took >= 0.045, took < 5)
+last := seconds()
+is_forward := true
+for i in 1..1000:
+    now_at := seconds()
+    if now_at < last: is_forward = false
+    last = now_at
+print(is_forward)
+
+# a program can have its own function with that name
+minutes(seconds) = seconds / 60
+print(minutes(90))
